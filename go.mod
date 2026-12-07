@@ -3,8 +3,8 @@ module github.com/cri-o/crio-credential-provider
 go 1.26.0
 
 require (
-	github.com/coreos/go-systemd/v22 v22.7.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/coreos/go-systemd/v22 v22.8.0
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/joho/godotenv v1.5.1
 	github.com/json-iterator/go v1.1.12
 	github.com/stretchr/testify v1.12.1
