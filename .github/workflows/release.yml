@@ -19,7 +19,7 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - uses: kubernetes-sigs/release-actions/setup-bom@b0b7f95a2bfe30d2613ad1823d693786a3765797 # main
+      - uses: kubernetes-sigs/release-actions/setup-bom@5e5ecb41aefa5944b3e8119fc9b5e6558545e142 # main
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           install-only: true
