@@ -42,7 +42,7 @@ jobs:
           fetch-depth: 1
       - id: tag
         run: echo "tag_name=${GITHUB_REF#refs/*/}" >> "$GITHUB_OUTPUT"
-      - uses: kubernetes-sigs/release-actions/setup-tejolote@5e5ecb41aefa5944b3e8119fc9b5e6558545e142 # main
+      - uses: kubernetes-sigs/release-actions/setup-tejolote@635e7cdba1d8c90b760e991a5334cd5b6c38cc1d # main
       - run: |
           tejolote attest --artifacts github://cri-o/crio-credential-provider/${{ steps.tag.outputs.tag_name }} github://cri-o/crio-credential-provider/"${GITHUB_RUN_ID}" --output crio-credential-provider.intoto.json --sign
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
