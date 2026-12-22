@@ -5,9 +5,16 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -19,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	cpv1 "k8s.io/kubelet/pkg/apis/credentialprovider/v1"
 )
@@ -272,6 +280,127 @@ func TestAPIServerHost(t *testing.T) {
 
 			result := APIServerHost(tc.rootDir)
 			assert.Equal(t, tc.expected, result)
+		})
+	}
+}
+
+func TestKubeletKubeconfigTLS(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer pod-token", r.Header.Get("Authorization"))
+		assert.Equal(t, "/api/v1/namespaces/workload/secrets", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, err := fmt.Fprint(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kubeconfig")
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	kubeconfig := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: worker
+contexts:
+- name: worker
+  context: {cluster: active, user: kubelet}
+clusters:
+- name: unused
+  cluster: {server: "https://unused.invalid"}
+- name: active
+  cluster:
+    server: %s
+    certificate-authority-data: %s
+users:
+- name: kubelet
+  user:
+    client-certificate: missing-kubelet-client.pem
+    client-key: missing-kubelet-client.pem
+    token: kubelet-token
+`, server.URL, base64.StdEncoding.EncodeToString(ca))
+	require.NoError(t, os.WriteFile(path, []byte(kubeconfig), 0o600))
+
+	clientFunc := NewClientFunc(path, dir, filepath.Join(dir, "missing-local-ca.crt"))
+	_, err := RetrieveSecrets(t.Context(), clientFunc, "pod-token", "workload")
+	require.NoError(t, err)
+
+	// A changed server name in the kubeconfig must be checked on the next request.
+	kubeconfig = strings.Replace(kubeconfig, "    certificate-authority-data:", "    tls-server-name: wrong.invalid\n    certificate-authority-data:", 1)
+	require.NoError(t, os.WriteFile(path, []byte(kubeconfig), 0o600))
+	_, err = RetrieveSecrets(t.Context(), clientFunc, "pod-token", "workload")
+	require.ErrorAs(t, err, new(x509.HostnameError))
+}
+
+func TestAPIServerConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fallback to local cert file", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		caFile := filepath.Join(dir, "server-ca.crt")
+		cfg, err := apiServerConfig(filepath.Join(dir, "kubeconfig"), dir, caFile)
+		require.NoError(t, err)
+		assert.Equal(t, &rest.Config{Host: "https://localhost:6443", TLSClientConfig: rest.TLSClientConfig{CAFile: caFile}}, cfg)
+	})
+
+	dir := t.TempDir()
+	openshift := filepath.Join(dir, "kubeconfig")
+	caFile := filepath.Join(dir, "server-ca.crt")
+
+	const kubeadm = `apiVersion: v1
+kind: Config
+current-context: node
+contexts:
+- name: node
+  context: {cluster: local}
+clusters:
+- name: local
+  cluster: {server: "https://api.example:6443", certificate-authority: pki/ca.crt}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kubelet.conf"), []byte(kubeadm), 0o600))
+	cfg, err := apiServerConfig(openshift, dir, caFile)
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.example:6443", cfg.Host)
+	assert.Equal(t, filepath.Join(dir, "pki", "ca.crt"), cfg.CAFile)
+
+	t.Run("kubeconfig omits CA file and data", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "kubeconfig")
+		withoutCA := strings.Replace(kubeadm, ", certificate-authority: pki/ca.crt", "", 1)
+		require.NoError(t, os.WriteFile(path, []byte(withoutCA), 0o600))
+		cfg, err := apiServerConfig(path, dir, caFile)
+		require.NoError(t, err)
+		assert.Equal(t, &rest.Config{Host: "https://api.example:6443"}, cfg)
+	})
+
+	t.Run("kubeconfig references a missing CA file", func(t *testing.T) {
+		t.Parallel()
+
+		nodeDir := t.TempDir()
+		path := filepath.Join(nodeDir, "kubeconfig")
+		require.NoError(t, os.WriteFile(path, []byte(kubeadm), 0o600))
+		clientFunc := NewClientFunc(path, dir, caFile)
+		_, err := RetrieveSecrets(t.Context(), clientFunc, "pod-token", "workload")
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.ErrorContains(t, err, `creating Kubernetes client for "https://api.example:6443"`)
+		require.ErrorContains(t, err, filepath.Join(nodeDir, "pki", "ca.crt"))
+	})
+
+	for name, invalid := range map[string]string{
+		"missing context": strings.Replace(kubeadm, "current-context: node", "current-context: unknown", 1),
+		"missing cluster": strings.Replace(kubeadm, "cluster: local", "cluster: unknown", 1),
+		"HTTP server":     strings.Replace(kubeadm, "https://", "http://", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "kubeconfig")
+			require.NoError(t, os.WriteFile(path, []byte(invalid), 0o600))
+			_, err := apiServerConfig(path, dir, caFile)
+			require.ErrorContains(t, err, path)
 		})
 	}
 }
