@@ -45,7 +45,7 @@ jobs:
       - uses: kubernetes-sigs/release-actions/setup-tejolote@635e7cdba1d8c90b760e991a5334cd5b6c38cc1d # main
       - run: |
           tejolote attest --artifacts github://cri-o/crio-credential-provider/${{ steps.tag.outputs.tag_name }} github://cri-o/crio-credential-provider/"${GITHUB_RUN_ID}" --output crio-credential-provider.intoto.json --sign
-      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: crio-credential-provider.intoto.json
           tag_name: "${{ steps.tag.outputs.tag_name }}"
