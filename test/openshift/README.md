@@ -4,6 +4,11 @@ This document outlines how to manually test the credential provider using
 OpenShift. To do that, run OpenShift with latest CRI-O `main` or any version >=
 `v1.34`, which ships with OpenShift >= `4.21`.
 
+On the worker node, the provider reads the API server URL and CA bundle from
+the current context in `/var/lib/kubelet/kubeconfig`. It verifies the API server
+with that CA and uses the pod's service account token to list registry Secrets
+in the pod's namespace.
+
 I recommend to setup SSH from one master node to the target worker node to be
 able to access them if anything goes wrong.
 
